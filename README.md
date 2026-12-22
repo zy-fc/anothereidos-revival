@@ -39,6 +39,10 @@ cd server && python3 app.py   # 默认 2088 端口，GM 后台 /gm
 python3 tests/test_contract.py  # 契约测试
 ```
 
+Windows + MuMu 12 的完整离线闭环（本地根 CA、ADB root 挂载信任、ADB reverse、改包与自建 bundle 源）
+见 `docs/windows-local-runbook.md`。该手册对应本机归档 `F:\Anados Private` 中的运行副本，上游仓库
+本身仍只提供 Python 服务端。
+
 ## 边界
 
 私服仅作保全与测试，不公开运营；官方服务仍在运行。仓库内不含任何密码/令牌（keystore 密码、GM 令牌、官方账号凭据均不在仓库中）。
