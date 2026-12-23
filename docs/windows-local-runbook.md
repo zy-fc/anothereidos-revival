@@ -4,23 +4,36 @@
 由 Windows 上的 `server/app.py`、本地 `cdn/bundles` 和一份重新改包的 APK 组成闭环。
 本页只适用于本机归档 `F:\Anados Private`，不修改上游的部署说明。
 
-## 已验证结果
+## 已验证结果（2026-12-23 上午定稿）
 
 - 环境：Windows + MuMu 模拟器实例 1（Android 12），ADB `127.0.0.1:16416`，Unity 6 / IL2CPP 客户端。
-- 客户端包名 `com.fancx.anadosr`，安装包 `dist/AnotherEidos-local.apk`（SHA-256 `feedd6e9…f703fd2ec`）。
+- 客户端包名 `com.fancx.anadosr`，最终安装包 `dist/AnotherEidos-local.apk`，180,429,999 字节，
+  SHA-256 `066647b2384643a9bd5f23678a5b4b5ac91c07d5ac62080ecbe184a9210ac2ae`。
 - 服务端：Python 启动 `server-runtime/app.py`，HTTP 2088 + HTTPS 2089，SQLite 位于 `server-runtime/data/ae.db`。
 - 测试账号 `test@b.com` / `abcd123456`（年满 18 岁，生日年份选 1986）。
-- 已实测：清数据冷启动 → 标题 → 登录 → 下载/读取本地 catalog 与 bundle → 主页 → 编组界面显示
-  五名 Lv1 角色。测试账号在数据库中为 Lv100、全资源；客户端首页 HUD 显示 Lv1/金币 0 属已知
-  界面显示差异（服务端接口与数据库数据正常），不影响进入内容。
-- 抽卡：主页「挖角」→「高級挖角」→「票券挖角1次」→ 确认弹窗 → 招募演出 → 结果页显示
-  角色「馬古利特」。随后返回主页正常，验证了抽卡请求、结果下发与角色展示链路。
+- 清数据冷启动 → 标题 → 登录 → 下载/读取本地 catalog 与 bundle → 主页 → 编组界面显示五名角色。
+- HUD 已修复：把 `launcherUrl` 单独改到 `http://lnch.local.gd:2088/`，不再与 API 主机同为
+  `aaaa.local.gd`（同址会让客户端 `callbackConnectComplete` 跳过 `UpdatePlayer`，主页停在 Lv1/金币 0）。
+  重建、重装后等级与资源按服务端数据显示，抽卡和强化后的余额也会刷新。
+- 抽卡已在模拟器中逐项实点：票券单抽得到角色「馬古利特」；票券十连扣 10 张并下发 10 名角色；
+  钻石单抽、钻石十连（显示 4 / 40 钻并实际扣 `player.dvs`）、确认弹窗、招募演出和结果页均正常。
+- 交换所：列表可读，实际兑换成功，服务端按表扣素材并发奖，剩余次数更新。
+- 装备强化：按 `master_equipment_exps` 的累计经验表重算等级；实点强化后
+  `player_equipments.experience`、等级、素材库存与金币均按预览变化。随后绿色经验素材等测试库存已补回。
+- 好感度 / 送礼：服务端按礼物 `master_items.param` 加好感并封顶 100，按 `param2` 兼容旧数据。
+  在模拟器以好感 60 的角色打开橙色礼盒并点 MAX → 确认：界面与数据库均变为 100（封顶生效），
+  橙色礼盒由 99 扣为 98，其它礼盒数量不变。截图 `dist/continue-85-gift-orange-result.png`。
 - 关卡：主页活动横幅进入「任務」地图 →「安珀敦城」→ MB-11「別離開我啊，我的龍 3」→ 出擊 →
   編組（test 队）→ 出擊；实际进入战斗画面（Life 3、Enemy 000/033、Cost 23）。未部署角色
-  导致失败，结算页显示 LOSE、MB-11、退還精力 24。这验证了战斗关卡下发与失败结算链路；
-  胜利、三星、掉落与新任务解锁未验证。
+  导致失败，结算页显示 LOSE、MB-11、退還精力 24。这验证了关卡下发、进入战斗与失败结算；
+  模拟器里手操胜利、三星、掉落与新任务解锁仍未验证（服务端结算逻辑有契约测试覆盖）。
 - 自建本地 CA 后重建脚本重启服务与客户端，客户端自动登录并再次到达主页，logcat 无证书/网络异常。
-- 未逐项验证：抽卡十连/钻石抽、交换所、送礼、装备强化。
+- 契约测试：`C:\Python315\python.exe server\tests\test_contract.py` 为 141/143。两项失败为
+  `wgacha banners resolve in catalog` 与 `equipment_gacha list ships x1+x10 per housing`；
+  已存基线同样失败，仓库缺少 `docs/catalog-keys.txt`，与本地服务改动无关。两份 `app.py` 均通过 `py_compile`。
+- 未在模拟器逐项验证：手操战斗胜利/三星/掉落/解锁、装备突破与技能强化、好感阈值 CG 解锁的独立实测
+  （后者的服务端分支由契约测试覆盖）。UI 实测已消耗测试号的票券、钻石、部分礼盒、强化素材与金币，
+  `server-runtime\data\ae.db` 为实测后的状态。
 
 ## 组成
 
@@ -35,7 +48,7 @@
 | 启动器 | `tools\Start-LocalServer.ps1`、`Stop-LocalServer.ps1` | 证书、服务、MuMu root、CA 挂载、ADB reverse、启动客户端 |
 | 本地 CA | `server-runtime\certs\ae-local\` | `ensure_local_tls.py` 生成/轮换，本地根 CA 10 年、叶证书约 13 个月 |
 | 补丁清单 | `dist\local-patch-manifest.json` | 四个被替换条目的长度、SHA-256、地址与 catalog hash |
-| 验证截图 | `dist\final-*.png`、`dist\local-ca-*.png`、`dist\run-gacha-*.png`、`dist\run-quest-*.png` | 登录、岁数门、主页、编组、抽卡与战斗等 |
+| 验证截图 | `dist\final-*.png`、`dist\local-ca-*.png`、`dist\run-*.png`、`dist\continue-*.png` | 登录、岁数门、主页、编组、抽卡、战斗、强化、兑换与送礼等 |
 
 ## 客户端改包
 
@@ -43,7 +56,8 @@
 与其余资源，仅替换四个 ZIP 条目（共 919 项，保留原压缩方式与属性）：
 
 1. `assets/bin/Data/20c84405fdec08e4ab96bdf2671d41f9`：Unity `BuildConfiguration`（488 字节），
-   登录/API 基址改为 `http://aaaa.local.gd:2088/`，GM 地址为 `http://aaaa.local.gd:2088/gm`。
+   两个 API 基址改为 `http://aaaa.local.gd:2088/`，`launcherUrl` 改为 `http://lnch.local.gd:2088/`
+   （必须与 API 不同主机，否则首页 HUD 不刷新），四个 GM 地址为 `http://aaaa.local.gd:2088/gm`。
 2. `assets/aa/settings.json`：Addressables 远端 catalog 地址改为
    `http://aaaa.local.gd:2088/addressable/catalog_2.9.4.hash`。
 3. `assets/aa/catalog.bin`：换入与归档 bundle 匹配的 `cdn\catalog_2.9.4.bin`，并把
@@ -52,12 +66,13 @@
    内容为 `ae60680b0163c63e15c7472abe519028`。
 
 完成后用 zipalign（4 字节页对齐）与 apksigner（v1 关闭，v2/v3 开启）签名，产物
-`dist\AnotherEidos-local.apk`，大小 180,520,310 字节，签名证书 SHA-256
+`dist\AnotherEidos-local.apk`，大小 180,429,999 字节，SHA-256
+`066647b2384643a9bd5f23678a5b4b5ac91c07d5ac62080ecbe184a9210ac2ae`，签名证书 SHA-256
 `36d6fb6ffb93d763979d24a67f45cfc3076a0ae016c265b2b6a5f70f39fea689`。
 它覆盖安装到既有 `com.fancx.anadosr`（与归档 v1.6 同签名），也可在卸载旧包后全新安装。
 
-地址分两段：API 与 catalog 走模拟器 loopback 的 HTTP `aaaa.local.gd:2088`；bundle 主机走
-HTTPS `x.localhost.direct:2089`，因此仍需让客户端信任本地 HTTPS 证书。
+地址分三段：API、GM 与 catalog 走模拟器 loopback 的 HTTP `aaaa.local.gd:2088`；登录启动地址用
+HTTP `lnch.local.gd:2088`；bundle 主机走 HTTPS `x.localhost.direct:2089`，因此仍需让客户端信任本地 HTTPS 证书。
 
 ## 本地 HTTPS 与 Android 信任
 
@@ -117,7 +132,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "F:\Anados Private\tools
 | 卡标题或提示网络错误 | `adb -s 127.0.0.1:16416 reverse --list` 应有 2088/2089；`netstat` 查本机监听；看服务日志与 logcat 的 `SSLHandshakeException` / `CertPathValidatorException` |
 | 卡资源/黑屏 | 看 `server.err.log` 是否缺 bundle；核对 `cdn\bundles` 文件数与 `remote-bundles-manifest.json`（应 14,230 项、校验通过） |
 | 登录失败 | 密码区分大小写；数据库默认账号为 `test@b.com`、uuid `ukm0oOdf`；年份必须 ≤ 2008 |
-| 页面 Lv1/0 金币 | 客户端 HUD 显示与数据库不一致的已知现象；数据库等级 100、dollars 9,999,999、dvs 9,999,999 |
+| 页面停在 Lv1/0 金币或余额不刷新 | 确认安装的是本次 180,429,999 字节的包；`BuildConfiguration` 的 `launcherUrl` 必须是 `lnch.local.gd`，API 为 `aaaa.local.gd`，两者不能同址 |
 
 ## 边界
 

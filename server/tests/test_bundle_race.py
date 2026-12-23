@@ -57,7 +57,10 @@ def main():
 
     tmp = tempfile.mkdtemp(prefix="ae-race-")
     shutil.copy(os.path.join(BASE, "app.py"), os.path.join(tmp, "app.py"))
+try:
     os.symlink(os.path.join(BASE, "master-bundle.json"), os.path.join(tmp, "master-bundle.json"))
+except OSError:
+    shutil.copyfile(os.path.join(BASE, "master-bundle.json"), os.path.join(tmp, "master-bundle.json"))
     env = {**os.environ, "AE_PORT": str(PORT), "AE_CACHE_MB": "1"}
     proc = subprocess.Popen([sys.executable, "app.py"], cwd=tmp, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

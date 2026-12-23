@@ -70,7 +70,12 @@ def envelope(name, resp, ret_keys=None):
 def main():
     tmp = tempfile.mkdtemp(prefix="ae-contract-")
     shutil.copy(os.path.join(BASE, "app.py"), os.path.join(tmp, "app.py"))
-    os.symlink(os.path.join(BASE, "master-bundle.json"), os.path.join(tmp, "master-bundle.json"))
+    try:
+        os.symlink(os.path.join(BASE, "master-bundle.json"), os.path.join(tmp, "master-bundle.json"))
+    except OSError:
+        # Windows without Developer Mode / admin: hard links and symlinks
+        # to another drive fail, so fall back to a plain 11 MB copy.
+        shutil.copyfile(os.path.join(BASE, "master-bundle.json"), os.path.join(tmp, "master-bundle.json"))
     env = {**os.environ, "AE_PORT": str(PORT)}
     proc = subprocess.Popen([sys.executable, "app.py"], cwd=tmp, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

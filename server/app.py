@@ -65,6 +65,14 @@ except Exception:
 UNITS = {u["id"]: u for u in MASTER["master_units"]}
 EQUIPS = {e["id"]: e for e in MASTER["master_equipments"]}
 ITEMS = {i["id"]: i for i in MASTER["master_items"]}
+# Master equipment EXP progression is cumulative per (rarity, limit_break).
+EQUIP_EXPS = {}
+for _ex in MASTER.get("master_equipment_exps", []):
+    EQUIP_EXPS.setdefault((int(_ex.get("rarity") or 0),
+                           int(_ex.get("limit_break") or 0)), []).append(
+        (int(_ex.get("level") or 1), int(_ex.get("total") or 0)))
+for _rows in EQUIP_EXPS.values():
+    _rows.sort()
 CHAPTERS = {c["id"]: c for c in MASTER["master_chapters"]}
 # Client UserExpStaminaMaster.asset (masterdata bundle): cumulative
 # TotalExp threshold per player level 1..120 (stamina max is 100 at every
@@ -222,7 +230,8 @@ CREATE TABLE IF NOT EXISTS player_units(id INTEGER PRIMARY KEY AUTOINCREMENT, uu
   exp INT DEFAULT 0, bonds INT DEFAULT 0, possession INT DEFAULT 1, promotion_num INT DEFAULT 0,
   limit_break_num INT DEFAULT 0, skill_levels TEXT DEFAULT '1,1,1', favorite INT DEFAULT 0, created_at TEXT);
 CREATE TABLE IF NOT EXISTS player_equipments(id INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT,
-  master_equipment_id INT, level INT DEFAULT 1, limit_break_num INT DEFAULT 0, favorite INT DEFAULT 0);
+  master_equipment_id INT, level INT DEFAULT 1, exp INT DEFAULT 0,
+  limit_break_num INT DEFAULT 0, favorite INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS player_items(uuid TEXT, item_id INT, qty INT DEFAULT 0, PRIMARY KEY(uuid,item_id));
 CREATE TABLE IF NOT EXISTS mails(id INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT, title TEXT, description TEXT,
   icon TEXT DEFAULT '', created_at TEXT, limit_date TEXT, received_date TEXT, revoked INT DEFAULT 0);
@@ -255,6 +264,10 @@ except sqlite3.OperationalError:
     pass
 try:
     DB.execute("ALTER TABLE player_equipments ADD COLUMN skill_level INT DEFAULT 1")
+except sqlite3.OperationalError:
+    pass
+try:
+    DB.execute("ALTER TABLE player_equipments ADD COLUMN exp INT DEFAULT 0")
 except sqlite3.OperationalError:
     pass
 # Migrations for ApiPlayer profile fields (added 2026-12-21 bug scan).
@@ -502,10 +515,11 @@ def _norm_created_at(v):
 
 
 def unit_obj(r):
-    # ApiResponseUnitData.like is the likability value; like_status tiers
-    # follow the master fav thresholds (30/50/100) as a private-server
-    # assumption pending real-device confirmation.
-    like = max(100, _col(r, "like_val"))  # Fan: default full intimacy
+    # ApiResponseUnitData.like is the likability value actually stored on
+    # the unit; like_status follows the master fav thresholds (30/50/100).
+    # Do not clamp to 100: that hid gifts below max intimacy and made the
+    # interaction-gift flow impossible to verify on the seeded account.
+    like = max(0, min(100, safe_int(_col(r, "like_val", 100), 100)))
     like_status = 3 if like >= 100 else 2 if like >= 50 else 1 if like >= 30 else 0
     art = _col(r, "art_set_id") or _default_art_set_id(r["unit_id"], r["promotion_num"])
     return {"id": r["id"], "unit_id": r["unit_id"], "art_set_id": art, "like": like, "exp": r["exp"], "bonds": r["bonds"],
@@ -961,9 +975,11 @@ def battle_quest_obj(r):
 def equipment_obj(r):
     """ApiResponseEquipmentData: master stat block merged with player row."""
     m = EQUIPS.get(r["master_equipment_id"]) or {}
+    total_exp = max(0, safe_int(_col(r, "exp", 0)))
+    level = equipment_level(m, safe_int(r["limit_break_num"]), total_exp)
     return {"id": r["id"], "master_equipment_id": r["master_equipment_id"],
             "group_id": m.get("group_id", 0), "rarity": m.get("rarity", 0),
-            "limit_break_num": r["limit_break_num"], "experience": 0, "level": r["level"],
+            "limit_break_num": r["limit_break_num"], "experience": total_exp, "level": level,
             "favorite": r["favorite"], "base_unlock_level": m.get("hp_unlock_level", 0),
             "add_hp_fixed": m.get("add_hp_fixed", 0), "add_hp_ratio": m.get("add_hp_ratio", 0),
             "attack_fixed": m.get("attack_fixed", 0), "attack_ratio": m.get("attack_ratio", 0),
@@ -986,6 +1002,19 @@ def equipment_obj(r):
             "max_status_attack_count": m.get("max_status_attack_count", 0),
             "master_equipment_skill_id": m.get("master_equipment_skill_id", 0),
             "skill_level": _col(r, "skill_level", 1) or 1, "deleted": 0, "created_at": ""}
+
+
+def equipment_level(m, limit_break, total_exp):
+    """Derive the equipment level from cumulative EXP and its rarity table."""
+    rows = EQUIP_EXPS.get((safe_int(m.get("rarity")), safe_int(limit_break))) or []
+    level = 1
+    for candidate, threshold in rows:
+        if total_exp >= threshold:
+            level = candidate
+        else:
+            break
+    max_level = safe_int(m.get("max_equipment_level")) or (rows[-1][0] if rows else 1)
+    return max(1, min(level, max_level))
 
 
 STARTER_UNIT_IDS = [i for i in (1, 2, 3, 4, 5) if i in UNITS]
@@ -1912,30 +1941,53 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT * FROM player_units WHERE id=?", (row["id"],)).fetchone()))
             return self.resp({"units": units_out, "items": items_out}, p)
         if sub == "equipment/exp_up":
-            # Same SendParamater shape; equipment level += items consumed
-            # (private-server simplification, no exp column in schema).
+            # Material EXP is master_items.param per copy; the preview's
+            # gold cost is floor(gain * 1.1). Store EXP cumulatively and
+            # derive the level from master_equipment_exps.
             equips_out, items_out = [], []
+            money = safe_int(p["doller"])
             for entry in body.get("data") or []:
                 row = DB.execute("SELECT * FROM player_equipments WHERE uuid=? AND id=?",
                                  (uuid, entry.get("id"))).fetchone()
                 if row is None:
                     continue
+                m = EQUIPS.get(row["master_equipment_id"]) or {}
+                uses = []
                 gain = 0
                 for use in entry.get("use_items") or []:
                     iid, qty = safe_int(use.get("item_id")), safe_int(use.get("qty"))
+                    param = safe_int((ITEMS.get(iid) or {}).get("param"))
+                    if qty <= 0 or param <= 0:
+                        continue
                     have = DB.execute("SELECT qty FROM player_items WHERE uuid=? AND item_id=?",
                                       (uuid, iid)).fetchone()
                     use_qty = min(qty, have["qty"] if have else 0)
                     if use_qty:
-                        DB.execute("UPDATE player_items SET qty=qty-? WHERE uuid=? AND item_id=?",
-                                   (use_qty, uuid, iid))
-                    gain += use_qty
+                        uses.append((iid, use_qty))
+                        gain += use_qty * param
+                cost = gain * 110 // 100
+                old_exp = max(0, safe_int(_col(row, "exp", 0)))
+                max_rows = EQUIP_EXPS.get((safe_int(m.get("rarity")),
+                                           safe_int(row["limit_break_num"]))) or []
+                at_max = bool(max_rows) and old_exp >= max_rows[-1][1]
+                if not uses or not gain or money < cost or at_max:
+                    equips_out.append(equipment_obj(row))
+                    continue
+                for iid, use_qty in uses:
+                    DB.execute("UPDATE player_items SET qty=qty-? WHERE uuid=? AND item_id=?",
+                               (use_qty, uuid, iid))
                     left = DB.execute("SELECT qty FROM player_items WHERE uuid=? AND item_id=?",
                                       (uuid, iid)).fetchone()
                     items_out.append({"id": 0, "item_id": iid, "expiring": "",
                                       "qty": left["qty"] if left else 0})
-                DB.execute("UPDATE player_equipments SET level=level+? WHERE id=?",
-                           (gain, row["id"]))
+                new_exp = old_exp + gain
+                if max_rows:
+                    new_exp = min(new_exp, max_rows[-1][1])
+                new_level = equipment_level(m, safe_int(row["limit_break_num"]), new_exp)
+                money -= cost
+                DB.execute("UPDATE player_equipments SET level=?, exp=? WHERE id=?",
+                           (new_level, new_exp, row["id"]))
+                DB.execute("UPDATE players SET doller=? WHERE uuid=?", (money, uuid))
                 DB.commit()
                 r = DB.execute("SELECT * FROM player_equipments WHERE id=?",
                                (row["id"],)).fetchone()
@@ -2000,9 +2052,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.resp({"equipments": []}, p)
         if sub in ("unit/enhance_likability2", "enhance_likability") or re.fullmatch(r"unit/\d+/enhance_likability", sub):
             # Gift/likability: accept exp_up-style {data:[{id,use_items}]}
-            # plus flat {id|unit_id, item_id, qty} variants. Each gift item
-            # grants likability = param2 (master gift items carry 4) or 10,
-            # capped at 100; consumed items are deducted for real.
+            # plus flat {id|unit_id, item_id, qty} variants. Five present
+            # boxes (master_items 30000..30004) store their likability gain
+            # in param: green1 / blue3 / purple5 / yellow10 / orange100.
+            # The affinity value is capped at 100 and items are deducted.
             entries = body.get("data") or [body]
             if isinstance(entries, dict):
                 entries = [entries]
@@ -2028,7 +2081,9 @@ class Handler(BaseHTTPRequestHandler):
                     iid, qty = safe_int(ui.get("item_id")), safe_int(ui.get("qty") or ui.get("count") or 1)
                     if iid <= 0 or qty <= 0 or not spend_item(uuid, iid, qty):
                         continue
-                    per = safe_int((ITEMS.get(iid) or {}).get("param2")) or 10
+                    _gift = ITEMS.get(iid) or {}
+                    per = (safe_int(_gift.get("param"))
+                           or safe_int(_gift.get("param2")) or 10)
                     gain += per * qty
                     items_out.append({"id": 0, "item_id": iid, "expiring": "", "qty": item_balance(uuid, iid)})
                 if gain:
